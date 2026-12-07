@@ -1,3 +1,5 @@
+> **NahaLabs Claims Pal** is a NahaLabs build of PocketPal AI (MIT). See [NOTICE-NAHALABS.md](NOTICE-NAHALABS.md).
+
 <div align="center">
 
 <img src="src/assets/pocketpal-dark-v2.png" alt="PocketPal AI logo" width="120" />

@@ -86,6 +86,10 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.pocketpal"
+    // NahaLabs: the bundled GGUF model must stay uncompressed so it can be copied out of the APK quickly.
+    androidResources {
+        noCompress 'gguf'
+    }
     defaultConfig {
         applicationId "com.pocketpalai"
         minSdkVersion rootProject.ext.minSdkVersion

@@ -60,7 +60,7 @@ import {
   DevToolsScreen,
 } from './src/screens';
 import PalsScreen from './src/screens/PalsScreen';
-import {OnboardingStack} from './src/screens/OnboardingScreens';
+import {SetupScreen} from './src/nahalabs/SetupScreen';
 
 // Check if app is in debug mode
 const isDebugMode = __DEV__;
@@ -94,7 +94,7 @@ const SwitchPoint: React.FC<SwitchPointProps> = observer(({drawer}) => {
     return null;
   }
   if (!uiStore.hasCompletedOnboarding) {
-    return <OnboardingStack />;
+    return <SetupScreen />;
   }
   return <>{drawer}</>;
 });
