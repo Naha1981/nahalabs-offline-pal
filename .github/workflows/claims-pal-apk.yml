@@ -7,6 +7,10 @@ on:
         description: 'If set, publish the arm64 APK as a GitHub release with this tag after the emulator test passes'
         required: false
         default: ''
+      reuse_run_id:
+        description: 'Skip the build and reuse the APK artifacts from this earlier run id'
+        required: false
+        default: ''
       run_emulator_test:
         description: 'Run the offline emulator test'
         required: false
@@ -21,6 +25,7 @@ env:
 
 jobs:
   checks:
+    if: ${{ inputs.reuse_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +39,7 @@ jobs:
       - run: yarn lint
 
   build:
+    if: ${{ inputs.reuse_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -145,15 +151,23 @@ jobs:
 
   emulator-test:
     needs: build
-    if: ${{ inputs.run_emulator_test != 'false' }}
+    if: ${{ !cancelled() && needs.build.result != 'failure' && inputs.run_emulator_test != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.reuse_run_id == '' }}
         with:
           name: apk-x86_64
           path: apk
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.reuse_run_id != '' }}
+        with:
+          name: apk-x86_64
+          path: apk
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -181,13 +195,21 @@ jobs:
 
   release:
     needs: [build, emulator-test]
-    if: ${{ inputs.release_tag != '' && !failure() && !cancelled() }}
+    if: ${{ inputs.release_tag != '' && needs.build.result != 'failure' && needs.emulator-test.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
+        if: ${{ inputs.reuse_run_id == '' }}
         with:
           name: apk-arm64-v8a
           path: apk
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.reuse_run_id != '' }}
+        with:
+          name: apk-arm64-v8a
+          path: apk
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

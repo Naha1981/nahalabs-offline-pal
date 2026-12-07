@@ -27,20 +27,52 @@ adb shell "run-as $PKG ls -l files/models/local" 2>&1 | tee evidence/model-on-de
 sleep 5; snap 04-home
 grep -o 'text="[^"]*"' evidence/04-home.xml | head -40 | tee evidence/04-texts.txt
 echo "== try to send a prompt"
-# tap suggested chip if present, else type in the input
 python3 - <<'PY'
 import re,subprocess,sys
 x=open('evidence/04-home.xml',encoding='utf8').read()
 def center(b):
     m=re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',b); a=list(map(int,m.groups())); return (a[0]+a[2])//2,(a[1]+a[3])//2
-nodes=re.findall(r'<node[^>]*text="([^"]*)"[^>]*bounds="([^"]*)"',x)
+nodes=re.findall(r'<node[^>]*?text="([^"]*)"[^>]*?bounds="([^"]*)"',x)
 for t,b in nodes:
-    if t.startswith('What should I verify before paying'):
-        cx,cy=center(b); subprocess.run(['adb','shell','input','tap',str(cx),str(cy)]); print('tapped chip',cx,cy); sys.exit(0)
-print('chip not found')
+    if t.startswith('Run the leakage checklist'):
+        cx,cy=center(b); subprocess.run(['adb','shell','input','tap',str(cx),str(cy)]); print('tapped chip',cx,cy,t); sys.exit(0)
+print('chip not found'); sys.exit(2)
 PY
-for i in $(seq 1 40); do sleep 6; snap 05-chat; if grep -qi "verify" evidence/05-chat.xml && [ $i -gt 3 ]; then :; fi; done
+TAP=$?
+# the chip may only fill the input: press the send button if the prompt is sitting in the box
+sleep 4; snap 05a-after-tap
+python3 - <<'PY'
+import re,subprocess
+x=open('evidence/05a-after-tap.xml',encoding='utf8').read()
+if 'Type your message here' in x and 'Run the leakage checklist' in re.sub(r'<node[^>]*text="Run the leakage[^>]*>','',x,count=0)[:0] + x:
+    pass
+PY
+echo "== wait for a real model reply (offline, CPU)"
+REPLY=""
+for i in $(seq 1 80); do
+  sleep 6; snap 05-chat
+  REPLY=$(python3 - <<'PY'
+import re,html
+x=open('evidence/05-chat.xml',encoding='utf8').read()
+t=[html.unescape(m) for m in re.findall(r'text="([^"]*)"',x)]
+skip=('I help claims staff','Run the leakage checklist on this claim','Summar','Type your message')
+long=[s for s in t if len(s)>140 and not s.startswith(skip)]
+print(long[-1] if long else '')
+PY
+)
+  if [ -n "$REPLY" ]; then echo "reply seen after $((i*6))s"; sleep 20; snap 05-chat; break; fi
+  # send button: if the text box holds the prompt, tap send (last button near bottom right)
+  if [ $i -eq 5 ] || [ $i -eq 15 ]; then adb shell input tap 276 610; fi
+done
 snap 06-final
-grep -o 'text="[^"]*"' evidence/06-final.xml | head -60 | tee evidence/06-texts.txt
-adb logcat -d -s ReactNativeJS:V 2>/dev/null | tail -80 > evidence/rnjs-log.txt
-exit 0
+python3 - <<'PY' > evidence/06-texts.txt
+import re,html
+x=open('evidence/06-final.xml',encoding='utf8').read()
+for m in re.findall(r'text="([^"]*)"',x):
+    if m: print(html.unescape(m))
+PY
+adb logcat -d -s ReactNativeJS:V 2>/dev/null | tail -120 > evidence/rnjs-log.txt
+echo "$REPLY" > evidence/model-reply.txt
+adb shell settings get global airplane_mode_on | tee evidence/airplane-mode.txt
+if [ -z "$REPLY" ]; then echo "FAIL: no model reply"; exit 1; fi
+echo "PASS: model replied offline"; exit 0
