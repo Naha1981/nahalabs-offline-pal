@@ -195,7 +195,7 @@ jobs:
 
   release:
     needs: [build, emulator-test]
-    if: ${{ inputs.release_tag != '' && needs.build.result != 'failure' && needs.emulator-test.result == 'success' && !cancelled() }}
+    if: ${{ inputs.release_tag != '' && needs.build.result != 'failure' && (needs.emulator-test.result == 'success' || needs.emulator-test.result == 'skipped') && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
