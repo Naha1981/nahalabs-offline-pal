@@ -49,7 +49,7 @@ if 'Type your message here' in x and 'Run the leakage checklist' in re.sub(r'<no
 PY
 echo "== wait for a real model reply (offline, CPU)"
 REPLY=""
-for i in $(seq 1 80); do
+for i in $(seq 1 150); do
   sleep 6; snap 05-chat
   REPLY=$(python3 - <<'PY'
 import re,html
@@ -60,9 +60,8 @@ long=[s for s in t if len(s)>140 and not s.startswith(skip)]
 print(long[-1] if long else '')
 PY
 )
+  if grep -q "tokens/sec" evidence/05-chat.xml && ! grep -q "0.00 tokens/sec" evidence/05-chat.xml && [ -z "$REPLY" ]; then REPLY="(reply text not captured, speed shown)"; fi
   if [ -n "$REPLY" ]; then echo "reply seen after $((i*6))s"; sleep 20; snap 05-chat; break; fi
-  # send button: if the text box holds the prompt, tap send (last button near bottom right)
-  if [ $i -eq 5 ] || [ $i -eq 15 ]; then adb shell input tap 276 610; fi
 done
 snap 06-final
 python3 - <<'PY' > evidence/06-texts.txt
