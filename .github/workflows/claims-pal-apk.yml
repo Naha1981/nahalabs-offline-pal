@@ -1,0 +1,198 @@
+name: Build NahaLabs Claims Pal APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'If set, publish the arm64 APK as a GitHub release with this tag after the emulator test passes'
+        required: false
+        default: ''
+      run_emulator_test:
+        description: 'Run the offline emulator test'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: write
+
+env:
+  MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+  MODEL_FILE: qwen2.5-1.5b-instruct-q4_k_m.gguf
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.0'
+          cache: 'yarn'
+      - run: npm install -g yarn
+      - run: yarn install
+      - run: yarn typecheck
+      - run: yarn lint
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    env:
+      ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.0'
+          cache: 'yarn'
+      - run: npm install -g yarn
+      - run: yarn install
+      - name: Restore enriched-markdown native assets
+        run: INIT_CWD="$GITHUB_WORKSPACE" node node_modules/react-native-enriched-markdown/postinstall.mjs
+
+      - name: Derive the rnllama variant allowlist
+        run: |
+          VARIANTS=$(node scripts/verify-android-payload.js --print-variants)
+          echo "ORG_GRADLE_PROJECT_rnllamaVariants=$VARIANTS" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/llama.rn/android/.cxx
+          key: ${{ runner.os }}-cxx-${{ matrix.abi }}-${{ hashFiles('yarn.lock', 'patches/**', 'scripts/android-payload-manifest.json') }}
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Set up the Hexagon SDK
+        uses: ./.github/actions/setup-hexagon-sdk
+      - name: Set up ccache
+        uses: ./.github/actions/setup-ccache
+
+      - name: Dummy google-services.json and .env (same as upstream CI)
+        run: |
+          cat > android/app/google-services.json << 'EOL'
+          {"project_info":{"project_number":"000000000000","project_id":"dummy-project-for-ci","storage_bucket":"dummy-project-for-ci.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:000000000000:android:0000000000000000","android_client_info":{"package_name":"com.pocketpalai"}},"api_key":[{"current_key":"dummy-api-key-for-ci-builds"}]}]}
+          EOL
+          cat > .env << 'EOL'
+          FIREBASE_FUNCTIONS_URL=https://dummy-firebase-url.com
+          SUPABASE_URL=https://dummy-supabase-url.supabase.co
+          SUPABASE_ANON_KEY=dummy-anon-key-for-ci-builds
+          PALSHUB_API_BASE_URL=https://dummy-palshub-api.com
+          APP_URL=pocketpal://app
+          ENABLE_PALSHUB_INTEGRATION=false
+          ENABLE_AUTHENTICATION=false
+          ENABLE_OFFLINE_MODE=true
+          GOOGLE_IOS_CLIENT_ID=dummy-ios-client-id.apps.googleusercontent.com
+          GOOGLE_WEB_CLIENT_ID=dummy-web-client-id.apps.googleusercontent.com
+          EOL
+
+      - name: Download the bundled model (Qwen2.5-1.5B-Instruct Q4_K_M, Apache-2.0)
+        run: |
+          mkdir -p android/app/src/main/assets/models
+          curl -L --fail --retry 4 -o "android/app/src/main/assets/models/$MODEL_FILE" "$MODEL_URL"
+          ls -l android/app/src/main/assets/models
+          test "$(head -c 4 android/app/src/main/assets/models/$MODEL_FILE)" = "GGUF"
+          sha256sum android/app/src/main/assets/models/$MODEL_FILE
+
+      - name: Limit the build to one ABI
+        run: |
+          sed -i 's/abiFilters "arm64-v8a", "x86_64"/abiFilters "${{ matrix.abi }}"/' android/app/build.gradle
+          grep -n abiFilters android/app/build.gradle
+
+      - name: Release keystore for direct install
+        working-directory: android/app
+        run: |
+          keytool -genkeypair -storetype PKCS12 -keystore pocketpal-release-key.keystore \
+            -alias pocketpal_key_alias -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass nahalabs-direct-install -keypass nahalabs-direct-install \
+            -dname "CN=NahaLabs Claims Pal, O=NahaLabs, C=ZA"
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          APP_RELEASE_STORE_PASSWORD: nahalabs-direct-install
+          APP_RELEASE_KEY_PASSWORD: nahalabs-direct-install
+        run: |
+          set -o pipefail
+          ./gradlew assembleProdRelease -PreactNativeArchitectures=${{ matrix.abi }} -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" --no-daemon 2>&1 | tail -n 200
+
+      - name: Collect APK
+        run: |
+          APK=android/app/build/outputs/apk/prod/release/app-prod-release.apk
+          ls -l $APK
+          mkdir -p out && cp $APK out/NahaLabs-Claims-Pal-${{ matrix.abi }}.apk
+          (cd out && sha256sum *.apk | tee SHA256SUMS-${{ matrix.abi }}.txt)
+          unzip -l $APK | grep -E "assets/models|lib/" | head -30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.abi }}
+          path: out/
+          compression-level: 0
+          retention-days: 7
+
+  emulator-test:
+    needs: build
+    if: ${{ inputs.run_emulator_test != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-x86_64
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run offline test on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          ram-size: 6144M
+          heap-size: 1024M
+          disk-size: 12G
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash .github/claims-pal-emulator-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-evidence
+          path: evidence/
+          retention-days: 7
+
+  release:
+    needs: [build, emulator-test]
+    if: ${{ inputs.release_tag != '' && !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-arm64-v8a
+          path: apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd apk && ls -l
+          gh release create "${{ inputs.release_tag }}" NahaLabs-Claims-Pal-arm64-v8a.apk SHA256SUMS-arm64-v8a.txt \
+            --repo "${{ github.repository }}" --title "NahaLabs Claims Pal ${{ inputs.release_tag }}" \
+            --notes "Android (arm64) APK. Direct install, no store, no sign-in. Runs the bundled Qwen2.5-1.5B-Instruct model (Apache-2.0) fully offline. Built from this repo by GitHub Actions. Based on PocketPal AI (MIT)."
